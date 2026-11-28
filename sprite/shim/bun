@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# PATH shim for `bun`, first on PATH inside the agent's tmux session (see start-agent.sh).
+#
+# Claude Code starts the Telegram channel plugin as `bun run ... start`. On a cold start that
+# plugin polls Telegram, and acknowledges messages, before Claude Code can receive channel
+# events, so the first message is lost. While ~/.agent/plugin-gate exists, wait here
+# instead; wake.py removes the gate once Claude is ready, and Telegram simply keeps any new
+# messages queued in the meantime.
+#
+# Safety: never wait past GATE_MAX_S after the gate was created. A crashed wake.py cannot wedge
+# the plugin, and Claude gives up on an MCP server that does not answer within about 30 s.
+GATE="$HOME/.agent/plugin-gate"
+GATE_MAX_S="${AGENT_GATE_MAX_S:-25}"  # AGENT_GATE_MAX_S: test knob, see wake.py WAKE_GATE_EXTRA_S
+
+if [ -e "$GATE" ]; then
+  made=$(stat -c %Y "$GATE" 2>/dev/null || stat -f %m "$GATE" 2>/dev/null || date +%s)
+  deadline=$(( made + GATE_MAX_S ))
+  while [ -e "$GATE" ] && [ "$(date +%s)" -lt "$deadline" ]; do
+    sleep 0.3
+  done
+fi
+
+for real in "$HOME/.bun/bin/bun" /.sprite/languages/bun/bin/bun; do
+  [ -x "$real" ] && exec "$real" "$@"
+done
+echo "bun shim: no real bun found" >&2
+exit 127

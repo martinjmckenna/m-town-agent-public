@@ -1,0 +1,22 @@
+name = "m-town-agent-waker"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+# Cron-only Worker: no public HTTP surface.
+workers_dev = false
+preview_urls = false
+
+# Every minute: peek at Telegram, and fire any due scheduled wake. The schedule is schedule.yaml in
+# the agent's home repo (times in Europe/Dublin), read with the GITHUB_TOKEN secret: no redeploy.
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+WAKE_URL = "https://YOUR-SPRITE-URL/wake"  # the Sprite's public URL + /wake
+SCHEDULE_URL = "https://api.github.com/repos/OWNER/agent-home/contents/schedule.yaml?ref=main"
+
+# Remembers "budget used up, don't call until <time>" ("paused"), and the last occurrence each
+# schedule entry fired ("fired:<name>"). No id: `wrangler deploy` creates the
+# namespace on first deploy (automatic provisioning) and links it.
+[[kv_namespaces]]
+binding = "STATE"
