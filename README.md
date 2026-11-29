@@ -1,16 +1,86 @@
 # m-town-agent
 
-A persistent Claude Code agent that lives on a [Fly.io Sprite](https://docs.fly.io/sprites/index.md)
-and talks to its owner over Telegram. The Sprite sleeps when idle and costs nothing; an outside
-waker notices a waiting Telegram message, or a scheduled task falling due, and wakes it.
+**A family assistant that lives in your pocket, sleeps when you do, and costs nothing while it naps.**
+
+m-town-agent is an always-on personal agent: [Claude Code](https://code.claude.com) running on a
+[Fly.io Sprite](https://docs.fly.io/sprites/index.md), reached over Telegram from a phone. You text
+it like a person ("what's the weather this weekend?", "how long to the airport by train on
+Friday?", "remind me at 8 to add bananas to the grocery order") and it gets on with the errand.
+
+## What it does
+
+- **Runs errands:** reminders, calendar checks, email triage, weather, directions and travel times,
+  place search (with photos sent back to the chat), and web research.
+- **Keeps the notes:** it reads and edits an Obsidian vault that sits on the Sprite and is synced by
+  [Obsidian Headless Sync](https://obsidian.md/help/sync/headless), so its edits show up in
+  Obsidian on the phone within seconds, laptop or no laptop.
+- **Listens:** voice notes are transcribed with Gemini and acted on; the reply is the result, not
+  the transcript.
+- **Does the heavy lifting elsewhere:** research and big data pulls go to sub-agents, so the one
+  long-running Telegram conversation stays small.
+- **Remembers to do things later:** scheduled jobs ("every Sunday evening, check...") live in a
+  `schedule.yaml` it edits and pushes itself, and they fire even while the Sprite is asleep.
+
+## Why a Sprite, and why sleeping matters
+
+A personal agent spends almost all of its life waiting. On a Sprite, waiting is free: the machine
+goes idle about 30 s after the last activity and stops billing. The trick is waking it up again at
+the right moment, and not losing anything in between:
+
+- Telegram holds unread messages for 24 h, so a message sent to a sleeping agent just waits.
+- A **Cloudflare Worker** cron runs every minute. It *peeks* at Telegram's `getUpdates` without
+  acknowledging anything, and reads `schedule.yaml` from GitHub. Something waiting or due? It POSTs
+  `/wake` to the Sprite with a secret.
+- On the Sprite, `wake-handler.py` takes a Tasks API hold before it even answers, and `wake.py`
+  resumes `claude --continue` in tmux. Keepalive hooks push the hold out while Claude works, so it
+  falls asleep about 10 min after the last thing it did.
+- A **daily budget** (480 awake minutes by default) caps the bill if something ever loops.
+
+## Engineering we're proud of
+
+- **The lost-first-message fix.** On a cold start the Telegram plugin used to poll, and so
+  acknowledge, the waiting message before Claude Code was ready for it: the very message that woke
+  the agent vanished, every time. A tiny `bun` shim on the PATH now holds the plugin behind a
+  *gate* until Claude is ready, while Telegram keeps the message safe. (Details under "Cold wake"
+  below.)
+- **Schedules that outlive sleep.** Timed jobs are plain YAML in git. The Worker, not the Sprite,
+  watches the clock, so "remind me Thursday at 6" works even if nothing has run for days.
+- **No secrets in the agent.** Google Places, Weather and Routes, Gemini, Kagi and GitHub are all
+  reached through **Sprites gateway connectors**, which add the credentials on the way out. No API
+  key lives on the Sprite, so none can leak into a transcript or a reply.
+- **Dead sockets, fixed.** A frozen Sprite never hears that Telegram dropped its long poll, so
+  `wake.py` tightens the kernel's TCP timeouts and the plugin reconnects in about a minute rather
+  than fifteen.
+
+## At a glance
+
+```
+ phone ⇄ Telegram ◀─peek every minute── Cloudflare Worker ──reads── schedule.yaml (GitHub)
+                                               │
+                                               │ POST /wake + secret
+                                               ▼
+                        Sprite: wake-handler.py → wake.py → Claude Code (tmux)
+                                                              │
+                                ┌─────────────────────────────┼──────────────────────┐
+                                ▼                             ▼                      ▼
+                     Sprites gateway connectors      Obsidian vault ⇄ phone     replies on Telegram
+                (Places, Weather, Routes, Gemini,     (Headless Sync)
+                        Kagi, GitHub)
+```
+
+## About this copy
 
 This is a public copy of a private, personal repo, with its history dropped and personal details
 (names, Sprite and Worker URLs, ids, private repos) replaced by placeholders such as `my-agent`,
 `agent-home` and `YOUR-SPRITE-URL`. The home repo it refers to (`~/agent-home`: the agent's
-CLAUDE.md, skills and `schedule.yaml`) is private and not included.
+CLAUDE.md, skills and `schedule.yaml`) is private and not included; the voice-note and sub-agent
+habits above live there.
 
-Status: deployed and in use. The Sprite-side pieces and the Cloudflare Worker are live, and both wake
+## Status
+
+Deployed and in daily use. The Sprite-side pieces and the Cloudflare Worker are live, and both wake
 paths have worked end to end, with nothing run by hand:
+
 
 - **Warm** (Sprite asleep, session frozen): a Telegram message woke it through the Worker and was
   answered (2026-11-23). Re-tested with the TCP timeouts and plugin gate in place (2026-11-24, frozen
@@ -20,7 +90,7 @@ paths have worked end to end, with nothing run by hand:
   after the wake (2026-11-24, one run). Before the gate it was lost every time (three of three) and
   `wake.py` had to paste it in, about 35 s after the wake. Add up to 60 s for the next cron tick.
 
-## How it fits together
+## How it fits together (in detail)
 
 ```
 you ──Telegram──▶ Telegram servers (hold unread messages for up to 24h)
